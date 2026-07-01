@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+# macOS
+.DS_Store
+# Local session file if a user ever points PICNIC_SESSION into the checkout.
+session.json
+*.tmp

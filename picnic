@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# picnic-cli entrypoint. The git checkout is the runtime — no build, no install.
+# Runs the package straight from this directory via python3.
+set -euo pipefail
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+exec env PYTHONPATH="${DIR}${PYTHONPATH:+:${PYTHONPATH}}" python3 -m picnic_cli "$@"

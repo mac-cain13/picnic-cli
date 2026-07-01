@@ -1,0 +1,89 @@
+{
+  "type": "PAGE",
+  "id": "search-page-results",
+  "body": {
+    "child": {
+      "type": "LIST",
+      "children": [
+        {
+          "type": "SELLING_UNIT_TILE",
+          "sellingUnit": {
+            "id": "s1001",
+            "name": "Affligem Blond bier fles 6 x 300ml",
+            "display_price": 549,
+            "price": 549,
+            "unit_quantity": "6 x 300 ml",
+            "unit_quantity_sub": "€ 3,05/l",
+            "image_ids": ["abc123def456"],
+            "decorators": [
+              {
+                "type": "PROMO",
+                "text": "BundelBonus",
+                "background_color": "#E1171E",
+                "text_color": "#FFFFFF"
+              },
+              {
+                "type": "BASE_PRICE",
+                "base_price_text": "€ 3,05/l"
+              },
+              {
+                "type": "VALIDITY_LABEL",
+                "valid_until": "2026-07-14"
+              }
+            ],
+            "promotions": [
+              {
+                "id": "promo-77",
+                "type": "BUNDLE",
+                "label": "2 voor € 9,00",
+                "original_price": 1098,
+                "promo_price": 900
+              }
+            ]
+          }
+        },
+        {
+          "type": "SELLING_UNIT_TILE",
+          "sellingUnit": {
+            "id": "s1002",
+            "name": "Crème fraîche naturel",
+            "display_price": 129,
+            "unit_quantity": "125 g",
+            "image_ids": ["ffee1122"],
+            "decorators": [
+              {
+                "type": "UNAVAILABLE",
+                "reason": "OUT_OF_ASSORTMENT",
+                "replacements": [
+                  {
+                    "type": "REPLACEMENT",
+                    "id": "s1003",
+                    "name": "Zure room",
+                    "display_price": 119,
+                    "price": 119,
+                    "unit_quantity": "125 g",
+                    "image_id": "aa00bb11",
+                    "replacement_type": "SIMILAR",
+                    "tags": [],
+                    "decorators": [],
+                    "max_count": 25
+                  }
+                ],
+                "deeplink": "picnic://product/s1002",
+                "explanation": {
+                  "short_explanation": "Tijdelijk niet op voorraad",
+                  "long_explanation": "Dit product is tijdelijk niet leverbaar."
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "analytics": {
+    "search_term": "affligem",
+    "result_count": 2,
+    "context": {"experiment": "ranking_v3", "personalized": true}
+  }
+}
