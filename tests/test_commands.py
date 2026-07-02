@@ -6,10 +6,12 @@ regresses, exactly one line here fails and points at the fix in commands.py.
 """
 
 import hashlib
+import io
 import json
+from datetime import datetime, timedelta, timezone
 
 import pytest
-from support import FakeResponse, FakeSession, make_settings
+from support import FakeResponse, FakeSession, make_jwt, make_settings
 
 from picnic_cli import commands, config
 from picnic_cli.commands import Args
@@ -26,8 +28,6 @@ CASES = [
     ("user-info", [], "GET", "/user-info", None, False),
     ("profile", [], "GET", "/profile-menu?fetch_mgm=true", None, True),
     ("feedback", ["hi there"], "POST", "/user/suggestion", {"suggestion": "hi there"}, False),
-    ("register-push", ["tok", "firebase"], "POST", "/user/device/register_push",
-     {"push_token": "tok", "platform": "firebase"}, False),
     # Catalog
     ("search", ["affligem blond"], "GET",
      "/pages/search-page-results?search_term=affligem%20blond", None, True),
@@ -123,22 +123,6 @@ def test_route_contract(name, argv, method, path, body, picnic):
     commands.COMMANDS[name](session, Args(argv))
     assert session.call == {"method": method, "path": path, "body": body,
                             "picnic": picnic, "extra_headers": None}
-
-
-def test_update_check_body_derived_from_agent():
-    session = FakeSession()
-    commands.COMMANDS["update-check"](session, Args([]))
-    assert session.call["method"] == "POST"
-    assert session.call["path"] == "/update_check"
-    assert session.call["picnic"] is True
-    assert session.call["body"] == {
-        "device_id": config.DEFAULT_DEVICE_ID,
-        "device_name": "notAvailable",
-        "client_id": "30100",
-        "version": "1.228.1",
-        "device_os": config.DEFAULT_AGENT,
-        "build_number": "15480",
-    }
 
 
 def test_recipe_save_sends_timestamp():
@@ -255,6 +239,22 @@ def test_logout_clears_local_auth(tmp_path, monkeypatch):
     assert result == {"status": "logged_out"}
 
 
+def test_logout_clears_local_auth_even_when_server_rejects(tmp_path, monkeypatch):
+    """A dead key the server 401s on must still be dropped locally."""
+    monkeypatch.setenv("PICNIC_SESSION", str(tmp_path / "session.json"))
+    config.save_session({"auth_key": "DEAD", "user_id": "u1"})
+
+    class Failing:
+        settings = make_settings(auth_key="DEAD")
+
+        def request(self, *a, **k):
+            raise PicnicError("unauthorized", "no", status=401, exit_code=3)
+
+    result = commands.COMMANDS["logout"](Failing(), Args([]))
+    assert "auth_key" not in config.load_session()
+    assert result == {"status": "logged_out"}
+
+
 def test_image_writes_file(tmp_path):
     out = tmp_path / "img.png"
     session = FakeSession(send_response=FakeResponse(
@@ -297,6 +297,56 @@ def test_whoami_reports_status_without_leaking_key(tmp_path, monkeypatch):
     assert {"country", "api_version", "url", "session_file"} <= result.keys()
     # The raw key must never appear in the output.
     assert "SECRETKEY" not in json.dumps(result)
+
+
+def test_whoami_reports_token_runway(tmp_path, monkeypatch):
+    monkeypatch.setenv("PICNIC_SESSION", str(tmp_path / "session.json"))
+    exp = int((datetime.now(timezone.utc) + timedelta(days=100)).timestamp())
+    token = make_jwt(exp=exp)
+    config.save_session({"auth_key": token, "user_id": "u1",
+                         "auth_rotated_at": "2026-07-02T00:00:00Z"})
+    session = FakeSession(make_settings(auth_key=token))
+    session.settings.auth_source = "session"
+    result = commands.COMMANDS["whoami"](session, Args([]))
+    assert result["auth_source"] == "session"
+    assert 98 <= result["auth_days_left"] <= 100
+    assert result["auth_expires"].endswith("Z")
+    assert result["auth_rotated_at"] == "2026-07-02T00:00:00Z"
+    assert token not in json.dumps(result)          # still never leaks the token
+
+
+def test_logout_disables_rotation_capture(tmp_path, monkeypatch):
+    monkeypatch.setenv("PICNIC_SESSION", str(tmp_path / "session.json"))
+    config.save_session({"auth_key": "OLD"})
+    session = FakeSession(response=None)
+    session.persist_rotations = True
+    commands.COMMANDS["logout"](session, Args([]))
+    assert session.persist_rotations is False       # sign-out never re-captures
+
+
+def test_auth_import_seeds_session_from_arg(tmp_path, monkeypatch):
+    monkeypatch.setenv("PICNIC_SESSION", str(tmp_path / "session.json"))
+    exp = int((datetime.now(timezone.utc) + timedelta(days=180)).timestamp())
+    token = make_jwt(exp=exp)
+    result = commands.COMMANDS["auth-import"](FakeSession(), Args([token]))
+    assert config.load_session()["auth_key"] == token   # lands in the session file
+    assert result["auth_source"] == "session"
+    assert 178 <= result["auth_days_left"] <= 180
+
+
+def test_auth_import_reads_stdin_when_no_arg(tmp_path, monkeypatch):
+    monkeypatch.setenv("PICNIC_SESSION", str(tmp_path / "session.json"))
+    monkeypatch.setattr("sys.stdin", io.StringIO("TOKENXYZ\n"))
+    commands.COMMANDS["auth-import"](FakeSession(), Args([]))
+    assert config.load_session()["auth_key"] == "TOKENXYZ"
+
+
+def test_auth_import_requires_a_token(tmp_path, monkeypatch):
+    monkeypatch.setenv("PICNIC_SESSION", str(tmp_path / "session.json"))
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
+    with pytest.raises(PicnicError) as exc:
+        commands.COMMANDS["auth-import"](FakeSession(), Args([]))
+    assert exc.value.exit_code == 2
 
 
 # ── Args parser edge cases ───────────────────────────────────────────────────

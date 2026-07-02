@@ -46,9 +46,10 @@ Every command prints one JSON value, so pipe straight into `jq`:
 (unauthorized / login failed) · `4` network / timeout.
 
 **Error codes** (the `error.code` field): `usage`, `unknown_command`,
-`unauthorized`, `not_found`, `http_error`, `login_failed`, `network_error`,
-`timeout`. On an HTTP error the full upstream body is preserved under
-`error.response`.
+`unauthorized` (401 — re-login), `forbidden` (403 — often rate-limiting; back
+off, don't re-login), `not_found`, `http_error`, `io_error`, `login_failed`,
+`network_error`, `timeout`. On an HTTP error the full upstream body is preserved
+under `error.response`.
 
 ```jsonc
 // ./picnic cart   (not logged in)  → exit 3
@@ -74,7 +75,27 @@ echo '{"channel":"SMS"}' | ./picnic raw POST /user/2fa/generate --body-file - --
 ```
 
 `--picnic` adds the `x-picnic-agent`/`x-picnic-did` headers some routes need;
-`--no-auth` drops the auth header for public endpoints.
+`--no-auth` drops the auth header for public endpoints. `raw` is always live
+(never cached), so debugging a route never sees stale data.
+
+## Cache
+
+Slow-changing reads are cached on disk so repeated calls are instant and don't
+hammer the API. Three fixed classes: **volatile** (cart, slots, live tracking,
+mutations) is never cached; **slow** (search, products, pages, history) is cached
+6 h; **immutable** (completed deliveries, wallet transactions) is cached forever.
+
+A served-from-cache call prints when the data was generated, on stderr — stdout
+stays the raw JSON:
+
+```
+picnic: from cache — generated 2026-07-02T18:32:01Z (2h14m ago); --no-cache for live
+```
+
+The cache lives in `cache/` inside the checkout (gitignored) — `ls cache/` to see
+it, `cat cache/<file>` to read an entry, `rm -rf cache/*` to clear it. Pass
+`--no-cache` to fetch live and refresh the stored copy. See
+[docs/cache-spec.md](./docs/cache-spec.md).
 
 ## Configuration
 
@@ -84,7 +105,7 @@ Precedence: **CLI flag → environment variable → session file → default.**
 | --- | --- | --- | --- |
 | Country | `--country` | `PICNIC_COUNTRY` | `NL` (also `DE`, `FR`) |
 | API version | `--api-version` | `PICNIC_API_VERSION` | `15` |
-| Auth key | `--auth-key` | `PICNIC_AUTH_KEY` | from session file |
+| Auth key | `--auth-key` (one-shot) | — | session file — see below |
 | Base URL | `--url` | `PICNIC_URL` | derived from country + version |
 | Device id | `--device-id` | `PICNIC_DEVICE_ID` | `3C417201548B2E3B` |
 | Agent | `--agent` | `PICNIC_AGENT` | `30100;1.228.1-15480;` |
@@ -92,7 +113,28 @@ Precedence: **CLI flag → environment variable → session file → default.**
 | Session file | — | `PICNIC_SESSION` | `~/.config/picnic-cli/session.json` |
 | Password (login) | — | `PICNIC_PASSWORD` | — |
 
-`./picnic whoami` shows the resolved session at a glance.
+`./picnic whoami` shows the resolved session at a glance, including how many
+days of auth runway remain.
+
+### Staying logged in
+
+The auth key is a JWT that Picnic silently **rotates** — each response to an
+aged token carries a fresh one with a new ~180-day expiry. The CLI captures that
+rotated token and writes it back to the session file, so **normal use keeps you
+logged in indefinitely** and you never re-run `login` (which needs SMS 2FA).
+
+The token lives **only in the session file** — there is no `PICNIC_AUTH_KEY`
+env var. Bootstrap a machine either with `login`, or, if you already hold a
+valid token (e.g. captured from the app), seed it directly:
+
+```bash
+pbpaste | ./picnic auth-import          # or: ./picnic auth-import "<token>"
+```
+
+`--auth-key` remains a one-shot override for debugging (it never rotates or
+persists). Only if the CLI goes fully unused for >180 days does the token lapse
+and require one re-login; `whoami` and every command warn on stderr once fewer
+than 30 days remain. See [docs/token-rotation.md](docs/token-rotation.md).
 
 ## Layout
 
@@ -135,4 +177,4 @@ This unofficial picnic-cli is not affiliated with Picnic in any way.
 
 There is absolutely no warranty in whatever way on this tool. The Picnic API is undocumented and Picnic can change it without notice breaking this tool.
 
-Picnic-cli is based on the [picnic-api](https://github.com/MRVDH/picnic-api) project from @MRVDH and released under the MIT license.
+Picnic-cli is based on the [picnic-api](https://github.com/MRVDH/picnic-api) project from [MRVDH](https://github.com/MRVDH) and released under the MIT license.

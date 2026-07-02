@@ -29,6 +29,24 @@ Branch on `error.code`, not on prose. `unauthorized` (or exit 3) means
 re-authenticate; `usage` means you called it wrong; `not_found` / `http_error`
 usually means the **route changed** — time to repair.
 
+## Auth stays alive on its own
+
+The auth key is a 180-day JWT that Picnic **rotates**: each response to an aged
+token carries a fresh one, and the CLI captures it to the session file
+automatically. So **normal use keeps you logged in forever** — you should rarely
+need `login` (it needs SMS 2FA). Notes:
+
+- The token lives **only in the session file** — there is no `PICNIC_AUTH_KEY`
+  env var. Bootstrap with `login`, or seed an existing token straight in:
+  `echo "<token>" | ./picnic auth-import`. `--auth-key` is a one-shot debug
+  override (never persisted).
+- `./picnic whoami` shows `auth_source` / `auth_days_left` — use it to confirm
+  the session token and how much runway is left. The key is never printed.
+  Commands warn on stderr under 30 days.
+- Only a full **>180-day idle** gap forces a re-`login`. If you see
+  `unauthorized` (exit 3), that (or a revoked key) is why. Full details:
+  [docs/token-rotation.md](./docs/token-rotation.md).
+
 ## Repairing a broken command
 
 Every command is a ~3-line function in `picnic_cli/commands.py` that mirrors the
@@ -102,4 +120,16 @@ output to the fixture so a future change can't silently drop fields.
 - Mutations (`cart-add`, `cart-clear`, `set-slot`, `confirm-order`,
   `delivery-cancel`, …) hit the real account. Only call them when the task calls
   for it; there is no dry-run.
+- **Don't burst.** Picnic rate-limits: a rapid run of requests (especially the
+  `--picnic`-header endpoints like `cart`, `search`, `profile`) starts returning
+  `403` / `error.code: "forbidden"`, then recovers after ~30s. Space calls out
+  and back off on `forbidden` — it is NOT an auth problem, so re-login won't help.
+  (The cache below is the main defence: it turns repeated reads into local reads.)
+- **Cache.** Slow reads are cached in `cache/` (gitignored, inspectable). A cache
+  hit prints `picnic: from cache — generated <ts> (<age> ago); …` to stderr; the
+  `<ts>`/age tells you whether it's fresh enough. Pass `--no-cache` for live data
+  (it also refreshes the entry). Volatile reads (cart, slots, tracking) and every
+  mutation are never cached. `raw` is always live. Classes/TTLs live in `cache.py`
+  and [docs/cache-spec.md](./docs/cache-spec.md); if a route's freshness is wrong,
+  edit the policy there. When self-repairing a route, prefer `raw` (always live).
 - When you change a route, update its test case in the same commit.

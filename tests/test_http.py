@@ -105,7 +105,7 @@ def test_send_reads_status_and_headers():
 
 @pytest.mark.parametrize("status,code,exit_code", [
     (401, "unauthorized", 3),
-    (403, "unauthorized", 3),
+    (403, "forbidden", 1),
     (404, "not_found", 1),
     (500, "http_error", 1),
 ])
@@ -169,3 +169,82 @@ def test_error_to_dict_shape():
     assert err.to_dict() == {
         "error": {"code": "unauthorized", "message": "no",
                   "status": 401, "response": {"x": 1}}}
+
+
+# ── Token-rotation capture ───────────────────────────────────────────────────
+def _capturing_session(monkeypatch, tmp_path, presented="OLD", returned_header="NEW"):
+    monkeypatch.setenv("PICNIC_SESSION", str(tmp_path / "session.json"))
+    config.save_session({"auth_key": presented, "user_id": "u1"})
+    headers = {"x-picnic-auth": returned_header} if returned_header else {}
+    session = PicnicSession(make_settings(auth_key=presented),
+                            opener=opener_returning(b"{}", 200, headers))
+    session.persist_rotations = True
+    return session
+
+
+def test_rotation_captured_and_persisted(monkeypatch, tmp_path):
+    session = _capturing_session(monkeypatch, tmp_path)
+    session.request("GET", "/cart")  # cache None → live → capture
+    assert session.settings.auth_key == "NEW"           # in-process update
+    stored = config.load_session()
+    assert stored["auth_key"] == "NEW"
+    assert stored["user_id"] == "u1"                     # merge preserved
+    assert "auth_rotated_at" in stored
+
+
+def test_no_capture_when_gate_off(monkeypatch, tmp_path):
+    session = _capturing_session(monkeypatch, tmp_path)
+    session.persist_rotations = False
+    session.request("GET", "/cart")
+    assert session.settings.auth_key == "OLD"
+    assert config.load_session()["auth_key"] == "OLD"
+
+
+def test_no_capture_when_no_token_presented(monkeypatch, tmp_path):
+    # raw --no-auth sets auth_key None; a rotation header must be ignored.
+    session = _capturing_session(monkeypatch, tmp_path)
+    session.settings.auth_key = None
+    assert session.request("GET", "/x") == {}
+    assert config.load_session()["auth_key"] == "OLD"    # unchanged on disk
+
+
+def test_no_capture_when_header_absent(monkeypatch, tmp_path):
+    session = _capturing_session(monkeypatch, tmp_path, returned_header=None)
+    session.request("GET", "/cart")
+    assert session.settings.auth_key == "OLD"
+
+
+def test_no_capture_when_header_equals_presented(monkeypatch, tmp_path):
+    session = _capturing_session(monkeypatch, tmp_path, returned_header="OLD")
+    assert session.capture_rotation(session.send("GET", "/x")) is False
+
+
+def test_capture_swallows_persist_error(monkeypatch, tmp_path):
+    session = _capturing_session(monkeypatch, tmp_path)
+
+    def boom(_token):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config, "persist_rotated_auth", boom)
+    assert session.request("GET", "/cart") == {}        # command still succeeds
+    assert session.settings.auth_key == "NEW"           # in-process update still applied
+
+
+def test_cache_hit_does_not_capture(monkeypatch, tmp_path):
+    from picnic_cli.cache import Cache
+
+    monkeypatch.setenv("PICNIC_SESSION", str(tmp_path / "session.json"))
+    config.save_session({"auth_key": "OLD", "user_id": "u1"})
+    calls = []
+
+    def opener(request, timeout=None):
+        calls.append(request.full_url)
+        return FakeHTTPResponse(b'{"x": 1}', 200, {"x-picnic-auth": "NEW"})
+
+    session = PicnicSession(make_settings(auth_key="OLD"), opener=opener)
+    session.cache = Cache(str(tmp_path / "cache"))
+    session.persist_rotations = True
+    session.request("GET", "/pages/foo")   # miss → live → capture
+    session.request("GET", "/pages/foo")   # hit → no network, no capture
+    assert len(calls) == 1
+    assert config.load_session()["auth_key"] == "NEW"

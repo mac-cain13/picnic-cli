@@ -15,10 +15,19 @@ Global options come before the command:
 import json
 import sys
 
-from . import commands, config, http
+from . import cache, commands, config, http
 
 GLOBAL_VALUE_OPTS = {
     "country", "api-version", "auth-key", "url", "device-id", "agent", "timeout",
+}
+# Boolean global flags are recognised anywhere on the line (an agent may put
+# --help or --no-cache after the command). Crucially this means `picnic
+# <mutation> --help` shows help instead of running the mutation.
+BOOL_FLAGS = {
+    "-h": "help", "--help": "help",
+    "-c": "compact", "--compact": "compact",
+    "-v": "verbose", "--verbose": "verbose",
+    "--no-cache": "no-cache",
 }
 
 
@@ -27,9 +36,6 @@ def main(argv=None):
     overrides, gflags, rest = _parse_global(argv)
     compact = "compact" in gflags
 
-    if "version" in gflags:
-        print("picnic-cli — the git checkout is the runtime (unversioned)")
-        return 0
     if "help" in gflags:
         _print_help()
         return 0
@@ -40,7 +46,7 @@ def main(argv=None):
                                       exit_code=2), compact)
 
     name, cmd_argv = rest[0], rest[1:]
-    if name in ("help", "--help"):
+    if name == "help":
         _print_help()
         return 0
     if name == "commands":
@@ -55,12 +61,19 @@ def main(argv=None):
 
     try:
         settings = config.resolve_settings(overrides)
+        _warn_if_expiring(settings.auth_key)
         session = http.PicnicSession(settings)
         session.verbose = "verbose" in gflags
+        session.cache = cache.Cache(cache.default_dir())
+        session.no_cache = "no-cache" in gflags
+        # Capture server-rotated tokens during normal use — but not when the
+        # user forces a specific token with --auth-key (don't clobber the real
+        # session with a rotation of a debug token).
+        session.persist_rotations = "auth_key" not in overrides
         value = function(session, commands.Args(cmd_argv))
     except http.PicnicError as error:
         return _fail(error, compact)
-    except (ValueError, KeyError) as error:
+    except ValueError as error:
         # Bad --body JSON, an int() on a non-number arg, or a bad --timeout.
         return _fail(http.PicnicError("usage", str(error), exit_code=2), compact)
     except OSError as error:
@@ -72,35 +85,44 @@ def main(argv=None):
     return 0
 
 
-# ── Global option parsing (everything up to the first non-option token) ──────
+# ── Global option parsing ────────────────────────────────────────────────────
 def _parse_global(argv):
-    overrides, flags = {}, set()
-    index = 0
-    while index < len(argv):
-        token = argv[index]
-        if not token.startswith("-"):
-            break
-        if token in ("-h", "--help"):
-            flags.add("help")
-        elif token in ("-c", "--compact"):
-            flags.add("compact")
-        elif token in ("-v", "--verbose"):
-            flags.add("verbose")
-        elif token == "--version":
-            flags.add("version")
-        elif token.startswith("--"):
-            name, sep, value = token[2:].partition("=")
-            if name in GLOBAL_VALUE_OPTS:
-                if not sep:
-                    index += 1
-                    value = argv[index] if index < len(argv) else None
-                overrides[name.replace("-", "_")] = value
-            else:
-                break  # unknown global option → stop; let command dispatch report it
+    """Pull out global flags/options; return (value-overrides, flags, command+args).
+
+    Boolean flags (BOOL_FLAGS) are recognised anywhere. Value options
+    (--country X, --timeout S) precede the command.
+    """
+    flags, rest = set(), []
+    for token in argv:
+        if token in BOOL_FLAGS:
+            flags.add(BOOL_FLAGS[token])
         else:
-            break
+            rest.append(token)
+
+    overrides, index = {}, 0
+    while index < len(rest) and rest[index].startswith("--"):
+        name, sep, value = rest[index][2:].partition("=")
+        if name not in GLOBAL_VALUE_OPTS:
+            break  # unknown leading option → let command dispatch report it
+        if not sep:
+            index += 1
+            value = rest[index] if index < len(rest) else None
+        overrides[name.replace("-", "_")] = value
         index += 1
-    return overrides, flags, argv[index:]
+    return overrides, flags, rest[index:]
+
+
+# ── Auth runway warning ──────────────────────────────────────────────────────
+def _warn_if_expiring(auth_key):
+    """Nudge to stderr (exit stays 0) when the token is within 30 days of expiry.
+
+    Normal use keeps the token rotated to ~180 days, so this only fires after a
+    long stretch of near-disuse — the cue to run `login` before the hard cliff.
+    """
+    days = config.auth_days_left(auth_key) if auth_key else None
+    if days is not None and days < 30:
+        sys.stderr.write(f"picnic: WARNING auth token expires in {int(days)} days — "
+                         f"re-run `login` to refresh\n")
 
 
 # ── Output ───────────────────────────────────────────────────────────────────
@@ -128,8 +150,8 @@ def _summary(function):
 
 def _commands_json():
     return [
-        {"name": name, "group": group, "summary": _summary(function)}
-        for group, name, function in commands.REGISTRY
+        {"name": name, "group": function.group, "summary": _summary(function)}
+        for name, function in commands.COMMANDS.items()
     ]
 
 
@@ -138,13 +160,15 @@ def _print_help():
     out.write("picnic — unofficial CLI for Picnic's API (stdout = one JSON value)\n\n")
     out.write("Usage: picnic [global-opts] <command> [args...]\n\n")
     out.write("Global: --country --api-version --auth-key --url --device-id "
-              "--agent --timeout -c/--compact -v/--verbose\n")
-    out.write("Env:    PICNIC_AUTH_KEY PICNIC_PASSWORD PICNIC_COUNTRY "
-              "PICNIC_API_VERSION PICNIC_URL PICNIC_SESSION PICNIC_TIMEOUT\n\n")
+              "--agent --timeout --no-cache -c/--compact -v/--verbose\n")
+    out.write("Env:    PICNIC_PASSWORD PICNIC_COUNTRY PICNIC_API_VERSION "
+              "PICNIC_URL PICNIC_SESSION PICNIC_TIMEOUT\n")
+    out.write("Token:  lives in the session file and self-refreshes; seed it "
+              "with `login` or `auth-import`\n\n")
     last_group = None
-    for group, name, function in commands.REGISTRY:
-        if group != last_group:
-            out.write(f"\n{group}:\n")
-            last_group = group
+    for name, function in commands.COMMANDS.items():
+        if function.group != last_group:
+            out.write(f"\n{function.group}:\n")
+            last_group = function.group
         out.write(f"  {name:<20} {_summary(function)}\n")
     out.write("\n`picnic commands` prints this surface as JSON.\n")

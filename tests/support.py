@@ -1,5 +1,6 @@
 """Test doubles and helpers — no network, no real session file."""
 
+import base64
 import io
 import json
 import os
@@ -10,8 +11,22 @@ from picnic_cli import config
 _MISSING = object()
 
 
+def make_jwt(exp, iat=None, sub="u1"):
+    """A syntactically valid JWT carrying the given claims (signature is bogus).
+
+    `exp`/`iat` are unix seconds. Used to exercise the read-only claim helpers
+    and the runway warning without a real token.
+    """
+    def seg(obj):
+        raw = json.dumps(obj).encode("utf-8")
+        return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+    claims = {k: v for k, v in {"exp": exp, "iat": iat, "sub": sub}.items() if v is not None}
+    return f"{seg({'alg': 'RS256'})}.{seg(claims)}.{seg({'sig': 'x'})}"
+
+
 def make_settings(**overrides):
-    """A Settings object with the real default device/agent (for update-check)."""
+    """A Settings object with the real default device/agent."""
     values = {
         "country": "NL",
         "api_version": "15",
@@ -94,9 +109,6 @@ class FakeHTTPResponse:
 
     def read(self):
         return self._body
-
-    def getcode(self):
-        return self.status
 
 
 def opener_returning(body=b"", status=200, headers=None):

@@ -4,6 +4,14 @@ __pycache__/
 .venv/
 # macOS
 .DS_Store
-# Local session file if a user ever points PICNIC_SESSION into the checkout.
+# Session file — holds the auth token; never commit it. Covers the default
+# name, any PICNIC_SESSION variant pointed into the checkout, and mkstemp temps.
 session.json
+*session*.json
+.session-*.tmp
 *.tmp
+# Local secrets / env
+.env
+.env.*
+# Response cache (lives in the repo, inspectable, but never committed)
+cache/

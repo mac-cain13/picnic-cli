@@ -24,17 +24,16 @@ from . import config
 from .http import PicnicError
 
 # Options that never take a value (everything else `--name value` consumes one).
-FLAG_OPTS = {"general", "picnic", "no-auth", "no-picnic", "password-stdin"}
+FLAG_OPTS = {"general", "picnic", "no-auth", "password-stdin"}
 
-COMMANDS = {}          # name -> function
-REGISTRY = []          # ordered [(group, name, function)] for help output
+COMMANDS = {}  # name -> function (insertion-ordered; `function.group` holds its help group)
 
 
 def command(name, group):
-    """Register a command function under `name` within a help `group`."""
+    """Register a command function under `name`, tagging it with its help `group`."""
     def register(function):
+        function.group = group
         COMMANDS[name] = function
-        REGISTRY.append((group, name, function))
         return function
     return register
 
@@ -158,9 +157,15 @@ def cmd_login(session, args):
 @command("logout", "Auth")
 def cmd_logout(session, args):
     """logout — invalidate the auth key server-side and clear the local session."""
-    result = session.request("POST", "/user/logout")
+    # Always drop the local key, even if the server rejects an already-dead one —
+    # otherwise a stale key lingers in session.json and every later call fails.
+    session.persist_rotations = False  # signing out must not re-capture a token
+    try:
+        session.request("POST", "/user/logout")
+    except PicnicError:
+        pass
     config.clear_auth()
-    return result if result is not None else {"status": "logged_out"}
+    return {"status": "logged_out"}
 
 
 @command("generate-2fa", "Auth")
@@ -183,6 +188,30 @@ def cmd_verify_2fa(session, args):
     session.settings.auth_key = auth_key
     config.update_session(auth_key=auth_key)
     return {"status": "ok", "authenticated": True}
+
+
+@command("auth-import", "Auth")
+def cmd_auth_import(session, args):
+    """auth-import [token] — seed the session file with an existing auth key.
+
+    Bootstraps a machine without a full login (which needs SMS 2FA) — e.g. a
+    token captured from the iOS app. Pass it as an arg, or (safer, keeps it out
+    of shell history) on stdin:  `pbpaste | ./picnic auth-import`. From then on
+    the CLI keeps it alive by rotation; no env var needed.
+    """
+    token = args.pos(0, "token", default=None)
+    if token is None:
+        token = sys.stdin.readline().strip()
+    if not token:
+        raise PicnicError("usage", "no token given (pass as an arg or on stdin)",
+                          exit_code=2)
+    config.update_session(auth_key=token)
+    return {"status": "ok", "auth_source": "session",
+            "auth_days_left": _int_or_none(config.auth_days_left(token))}
+
+
+def _int_or_none(value):
+    return int(value) if value is not None else None
 
 
 @command("phone-generate", "Auth")
@@ -246,37 +275,11 @@ def cmd_profile(session, args):
     return session.request("GET", "/profile-menu?fetch_mgm=true", picnic=True)
 
 
-@command("update-check", "User")
-def cmd_update_check(session, args):
-    """update-check — whether a newer app version is available."""
-    client_id, _, version_build = session.settings.agent.partition(";")
-    version_build = version_build.rstrip(";")
-    version, _, build_number = version_build.partition("-")
-    body = {
-        "device_id": session.settings.device_id,
-        "device_name": "notAvailable",
-        "client_id": client_id,
-        "version": version,
-        "device_os": session.settings.agent,
-        "build_number": build_number,
-    }
-    return session.request("POST", "/update_check", body=body, picnic=True)
-
-
 @command("feedback", "User")
 def cmd_feedback(session, args):
     """feedback <text> — submit a suggestion / feedback."""
     text = args.pos(0, "text")
     return session.request("POST", "/user/suggestion", body={"suggestion": text})
-
-
-@command("register-push", "User")
-def cmd_register_push(session, args):
-    """register-push <token> <platform> — register a push-notification token."""
-    token = args.pos(0, "token")
-    platform = args.pos(1, "platform")
-    return session.request("POST", "/user/device/register_push",
-                           body={"push_token": token, "platform": platform})
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -693,11 +696,13 @@ def cmd_raw(session, args):
     """raw <METHOD> <path> [--body JSON | --body-file F|-] [--picnic] [--no-auth]
 
     Call any endpoint directly — the `sendRequest` escape hatch. Use it for
-    routes not yet mapped, or to A/B a fix before editing commands.py.
+    routes not yet mapped, or to A/B a fix before editing commands.py. Always
+    hits the network (the cache is bypassed) so debugging never sees stale data.
     """
     method = args.pos(0, "method").upper()
     path = args.pos(1, "path")
     body = _read_body(args)
+    session.cache = None  # escape hatch is always live
     if args.flag("no-auth"):
         session.settings.auth_key = None
     return session.request(method, path, body=body, picnic=args.flag("picnic"))
@@ -705,13 +710,24 @@ def cmd_raw(session, args):
 
 @command("whoami", "Session")
 def cmd_whoami(session, args):
-    """whoami — show the active session (country, auth status, session file)."""
+    """whoami — show the active session (country, auth status, token runway).
+
+    Auth telemetry (source, expiry, days left, last rotation) lets you confirm
+    the token is being kept alive by use. The auth key itself is never printed.
+    """
     stored = config.load_session()
+    auth_key = session.settings.auth_key
+    expiry = config.auth_expiry(auth_key)
+    days_left = config.auth_days_left(auth_key)
     return {
         "country": session.settings.country,
         "api_version": session.settings.api_version,
         "url": session.settings.url,
-        "authenticated": bool(session.settings.auth_key),
+        "authenticated": bool(auth_key),
+        "auth_source": session.settings.auth_source,
+        "auth_expires": expiry.isoformat().replace("+00:00", "Z") if expiry else None,
+        "auth_days_left": int(days_left) if days_left is not None else None,
+        "auth_rotated_at": stored.get("auth_rotated_at"),
         "user_id": stored.get("user_id"),
         "session_file": config.session_path(),
     }
