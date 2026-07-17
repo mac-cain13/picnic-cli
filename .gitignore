@@ -2,6 +2,10 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .venv/
+# Build artifacts (e.g. from `uv build`)
+dist/
+build/
+*.egg-info/
 # macOS
 .DS_Store
 # Session file — holds the auth token; never commit it. Covers the default

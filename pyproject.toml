@@ -1,0 +1,19 @@
+[project]
+name = "picnic-cli"
+version = "0.1.0"
+description = "An unofficial, stdlib-only command-line interface to Picnic's HTTP/JSON API, built for AI agents."
+readme = "README.md"
+license = { file = "LICENSE.md" }
+requires-python = ">=3.12"
+# Stdlib-only by design: zero runtime dependencies, now and forever.
+dependencies = []
+
+[project.scripts]
+picnic = "picnic_cli.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["picnic_cli"]

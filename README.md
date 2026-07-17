@@ -8,25 +8,39 @@ An **unofficial** command-line interface to Picnic's HTTP/JSON API, built for AI
 
 ## Install
 
-There's nothing to build or install — the git checkout *is* the runtime. Clone
-it and run the `./picnic` shim from inside:
+Clone the repo, then install it as an **editable** tool with
+[uv](https://docs.astral.sh/uv/). This puts a `picnic` command on your `PATH`
+while the code keeps running straight from the checkout — so `git pull` is all
+it takes to update, and any edit takes effect on the next call:
 
 ```bash
 git clone https://github.com/mac-cain13/picnic-cli.git
 cd picnic-cli
-./picnic help                           # confirm it runs
+uv tool install --editable .
+picnic help                             # confirm it runs
 ```
 
-To call it from anywhere, put it on your `PATH` — either symlink the shim into a
-`bin` dir, or add an alias:
+The install is editable and the package has **zero runtime dependencies** (it's
+stdlib-only), so nothing is vendored or copied into site-packages — the `picnic`
+command is just a launcher pointed back at this directory.
+
+### Alternative: run from the checkout
+
+No uv? The checkout *is* the runtime — run the `./picnic` shim directly, no
+install step at all:
+
+```bash
+git clone https://github.com/mac-cain13/picnic-cli.git
+cd picnic-cli
+./picnic help
+```
+
+Put it on your `PATH` with a symlink or alias to call it from anywhere:
 
 ```bash
 ln -s "$PWD/picnic" /usr/local/bin/picnic     # then just: picnic help
 # or, in your shell rc:  alias picnic="$PWD/picnic"
 ```
-
-Updating is a `git pull` — edits take effect on the next call, since there's no
-install step to redo.
 
 ## Quick start
 
@@ -184,8 +198,10 @@ JSON there and assert non-lossy passthrough — see `test_cli.py`.
 
 ## Principles
 
-1. **No build, no deploy.** The git checkout *is* the runtime. Run it via the
-   `./picnic` shim → `python3`. Nothing is ever installed into site-packages.
+1. **The checkout is the runtime.** Run it via the `./picnic` shim → `python3`,
+   or install it editable (`uv tool install --editable .`) so a `picnic` command
+   just points back at the checkout. Either way the code you run is the code you
+   edit — no build step, no compile, edits take effect on the next call.
 2. **Stdlib-only.** `urllib` + `json`, zero runtime dependencies. Clone and run.
 3. **Raw & non-lossy.** stdout is the upstream JSON, untrimmed. Responses are
    never modelled or filtered — `search` returns the whole search page, promos

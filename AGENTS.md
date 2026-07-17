@@ -13,9 +13,12 @@ through shell calls. This file is the map for that loop.
 ./picnic <command> ...   # one JSON value on stdout
 ```
 
-`./picnic` is the only entrypoint. There is **no build and no install** — the
-checkout is the runtime, so any edit you make to `picnic_cli/*.py` takes effect
-on the next call. Never `pip install` this package.
+`./picnic` is the only entrypoint you need — the **checkout is the runtime**, so
+any edit you make to `picnic_cli/*.py` takes effect on the next call, with no
+build step. (Users may put a `picnic` command on their `PATH` via
+`uv tool install --editable .`; that's editable too, so it still runs this
+checkout's code — you never need to reinstall after an edit.) Don't do a
+*non-editable* `pip install` — a copied snapshot would hide your edits.
 
 ## The contract you can rely on
 
