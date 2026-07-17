@@ -6,6 +6,28 @@ An **unofficial** command-line interface to Picnic's HTTP/JSON API, built for AI
 
 `python3` (3.12+). That's it.
 
+## Install
+
+There's nothing to build or install — the git checkout *is* the runtime. Clone
+it and run the `./picnic` shim from inside:
+
+```bash
+git clone https://github.com/mac-cain13/picnic-cli.git
+cd picnic-cli
+./picnic help                           # confirm it runs
+```
+
+To call it from anywhere, put it on your `PATH` — either symlink the shim into a
+`bin` dir, or add an alias:
+
+```bash
+ln -s "$PWD/picnic" /usr/local/bin/picnic     # then just: picnic help
+# or, in your shell rc:  alias picnic="$PWD/picnic"
+```
+
+Updating is a `git pull` — edits take effect on the next call, since there's no
+install step to redo.
+
 ## Quick start
 
 ```bash
